@@ -13,9 +13,14 @@ function setup(supported = true) {
       actions.set(action, handler);
     }),
   };
-  const audioSession = { type: 'auto' };
+  const audioSession = Object.assign(new EventTarget(), { type: 'auto', state: 'active' });
   vi.stubGlobal('navigator', supported ? { audioSession, mediaSession } : {});
-  vi.stubGlobal('MediaMetadata', class { constructor(public data: unknown) {} });
+  vi.stubGlobal(
+    'MediaMetadata',
+    class {
+      constructor(public data: unknown) {}
+    },
+  );
   const page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
   vi.stubGlobal('document', page);
   vi.stubGlobal('window', new EventTarget());
@@ -24,12 +29,20 @@ function setup(supported = true) {
     canPlaybackAudio: false,
     localParticipant: {
       isMicrophoneEnabled: false,
+      getTrackPublication: vi.fn(),
       setMicrophoneEnabled: vi.fn().mockResolvedValue(undefined),
     },
     startAudio: vi.fn().mockResolvedValue(undefined),
     disconnect: vi.fn().mockResolvedValue(undefined),
   });
-  return { room, page, audioSession, mediaSession, actions, attach: () => attachCallAudioSession(room as unknown as Room) };
+  return {
+    room,
+    page,
+    audioSession,
+    mediaSession,
+    actions,
+    attach: () => attachCallAudioSession(room as unknown as Room),
+  };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -56,6 +69,7 @@ describe('call audio session', () => {
   it('does not unmute the microphone when hiding or resuming the page', () => {
     const { room, page, attach } = setup();
     const cleanup = attach();
+    room.canPlaybackAudio = true;
     page.visibilityState = 'hidden';
     page.dispatchEvent(new Event('visibilitychange'));
     expect(room.startAudio).not.toHaveBeenCalled();
@@ -66,6 +80,47 @@ describe('call audio session', () => {
     cleanup();
     page.dispatchEvent(new Event('visibilitychange'));
     expect(room.startAudio).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers playback during a background interruption without changing microphone capture', async () => {
+    const { room, page, audioSession, attach } = setup();
+    const cleanup = attach();
+    page.visibilityState = 'hidden';
+    room.emit(RoomEvent.AudioPlaybackStatusChanged);
+    page.dispatchEvent(new Event('visibilitychange'));
+    expect(room.startAudio).toHaveBeenCalledTimes(1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    room.canPlaybackAudio = true;
+    audioSession.state = 'interrupted';
+    audioSession.dispatchEvent(new Event('statechange'));
+    expect(room.startAudio).toHaveBeenCalledTimes(1);
+    audioSession.state = 'active';
+    audioSession.dispatchEvent(new Event('statechange'));
+    expect(room.startAudio).toHaveBeenCalledTimes(2);
+    expect(room.localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled();
+    cleanup();
+  });
+
+  it('resumes a stalled microphone uplink only when capture and the participant allow it', () => {
+    const { room, page, attach } = setup();
+    page.visibilityState = 'hidden';
+    const mic = {
+      isMuted: false,
+      isUpstreamPaused: true,
+      mediaStreamTrack: { readyState: 'live', enabled: true, muted: true },
+      resumeUpstream: vi.fn().mockResolvedValue(undefined),
+    };
+    room.localParticipant.getTrackPublication.mockReturnValue({ audioTrack: mic });
+    const cleanup = attach();
+    room.emit(RoomEvent.Reconnected);
+    expect(mic.resumeUpstream).not.toHaveBeenCalled();
+    mic.mediaStreamTrack.muted = false;
+    room.emit(RoomEvent.Reconnected);
+    expect(mic.resumeUpstream).toHaveBeenCalledTimes(1);
+    mic.isMuted = true;
+    room.emit(RoomEvent.Reconnected);
+    expect(mic.resumeUpstream).toHaveBeenCalledTimes(1);
+    cleanup();
   });
 
   it('supports explicit microphone and hangup actions and tracks mute changes', () => {
@@ -93,7 +148,9 @@ describe('call audio session', () => {
 
   it('tolerates unsupported actions and rejected audio playback', async () => {
     const { room, page, mediaSession, attach } = setup();
-    mediaSession.setActionHandler.mockImplementation(() => { throw new Error('Unsupported'); });
+    mediaSession.setActionHandler.mockImplementation(() => {
+      throw new Error('Unsupported');
+    });
     room.startAudio.mockRejectedValue(new Error('Gesture required'));
     const cleanup = attach();
     page.dispatchEvent(new Event('pointerdown'));

@@ -1,7 +1,7 @@
-import { ConnectionState, Room, RoomEvent } from 'livekit-client';
+import { ConnectionState, Room, RoomEvent, Track } from 'livekit-client';
 
 type AudioSessionNavigator = Navigator & {
-  audioSession?: { type: string };
+  audioSession?: Partial<EventTarget> & { type: string; state?: string };
 };
 
 type CallMediaSessionAction = MediaSessionAction | 'togglemicrophone' | 'hangup';
@@ -15,7 +15,7 @@ type CallMediaSession = Omit<MediaSession, 'setActionHandler'> & {
     action: CallMediaSessionAction,
     handler: CallMediaSessionActionHandler | null,
   ) => void;
-  setMicrophoneActive?: (active: boolean) => void;
+  setMicrophoneActive?: (active: boolean) => Promise<void> | void;
 };
 
 export function attachCallAudioSession(room: Room) {
@@ -27,6 +27,7 @@ export function attachCallAudioSession(room: Room) {
   const registeredActions: CallMediaSessionAction[] = [];
   let active = false;
   let disposed = false;
+  let startingAudio = false;
 
   const attempt = (operation: () => void) => {
     try {
@@ -36,13 +37,35 @@ export function attachCallAudioSession(room: Room) {
     }
   };
 
+  const reportMicrophone = (enabled: boolean) => {
+    attempt(() => {
+      void Promise.resolve(mediaSession?.setMicrophoneActive?.(enabled)).catch((error) =>
+        console.debug('Call microphone status unavailable', error),
+      );
+    });
+  };
+
+  const startPlayback = () => {
+    if (disposed || !active || startingAudio || room.state !== ConnectionState.Connected) return;
+    startingAudio = true;
+    void room
+      .startAudio()
+      .catch((error) => console.debug('Call audio needs a user gesture', error))
+      .finally(() => {
+        startingAudio = false;
+      });
+  };
+
   const syncMicrophone = () => {
     if (active) {
-      attempt(() => mediaSession?.setMicrophoneActive?.(room.localParticipant.isMicrophoneEnabled));
+      reportMicrophone(room.localParticipant.isMicrophoneEnabled);
     }
   };
 
-  const registerAction = (action: CallMediaSessionAction, handler: CallMediaSessionActionHandler) => {
+  const registerAction = (
+    action: CallMediaSessionAction,
+    handler: CallMediaSessionActionHandler,
+  ) => {
     if (!mediaSession) return;
     attempt(() => {
       mediaSession.setActionHandler(action, handler);
@@ -62,6 +85,7 @@ export function attachCallAudioSession(room: Room) {
         mediaSession.playbackState = 'playing';
       }
     });
+    registerAction('play', startPlayback);
     registerAction('togglemicrophone', () => {
       if (disposed || room.state !== ConnectionState.Connected) return;
       void room.localParticipant
@@ -80,7 +104,7 @@ export function attachCallAudioSession(room: Room) {
     for (const action of registeredActions.splice(0)) {
       attempt(() => mediaSession?.setActionHandler(action, null));
     }
-    attempt(() => mediaSession?.setMicrophoneActive?.(false));
+    reportMicrophone(false);
     attempt(() => {
       if (mediaSession) {
         mediaSession.metadata = previousMetadata;
@@ -92,16 +116,35 @@ export function attachCallAudioSession(room: Room) {
     });
   };
 
+  const recoverPlayback = () => {
+    if (!room.canPlaybackAudio) startPlayback();
+  };
+
   const resumePlayback = () => {
-    if (disposed || document.visibilityState !== 'visible' || room.state !== ConnectionState.Connected) {
-      return;
-    }
-    if (!room.canPlaybackAudio) {
-      void room.startAudio().catch((error) => console.debug('Call audio needs a user gesture', error));
+    // A system interruption can pause media elements without updating LiveKit's playback flag.
+    if (disposed || !active || room.state !== ConnectionState.Connected) return;
+    startPlayback();
+    const mic = room.localParticipant.getTrackPublication(Track.Source.Microphone)?.audioTrack;
+    if (mic?.isUpstreamPaused && !mic.isMuted) {
+      const capture = mic.mediaStreamTrack;
+      if (capture.readyState === 'live' && capture.enabled && !capture.muted) {
+        void mic.resumeUpstream().catch((error) => console.debug('Call microphone paused', error));
+      }
     }
     syncMicrophone();
   };
 
+  const handleVisibility = () => {
+    if (document.visibilityState === 'visible') resumePlayback();
+    else recoverPlayback();
+  };
+
+  const handleAudioSessionChange = () => {
+    if (audioSession?.state === 'active') resumePlayback();
+  };
+
+  audioSession?.addEventListener?.('statechange', handleAudioSessionChange);
+  room.on(RoomEvent.AudioPlaybackStatusChanged, recoverPlayback);
   room.on(RoomEvent.Connected, activate);
   room.on(RoomEvent.Reconnected, resumePlayback);
   room.on(RoomEvent.Disconnected, deactivate);
@@ -109,13 +152,15 @@ export function attachCallAudioSession(room: Room) {
   room.on(RoomEvent.TrackUnmuted, syncMicrophone);
   room.on(RoomEvent.LocalTrackPublished, syncMicrophone);
   room.on(RoomEvent.LocalTrackUnpublished, syncMicrophone);
-  document.addEventListener('visibilitychange', resumePlayback);
-  document.addEventListener('pointerdown', resumePlayback);
+  document.addEventListener('visibilitychange', handleVisibility);
+  document.addEventListener('pointerdown', recoverPlayback);
   window.addEventListener('pageshow', resumePlayback);
   activate();
 
   return () => {
     disposed = true;
+    audioSession?.removeEventListener?.('statechange', handleAudioSessionChange);
+    room.off(RoomEvent.AudioPlaybackStatusChanged, recoverPlayback);
     room.off(RoomEvent.Connected, activate);
     room.off(RoomEvent.Reconnected, resumePlayback);
     room.off(RoomEvent.Disconnected, deactivate);
@@ -123,8 +168,8 @@ export function attachCallAudioSession(room: Room) {
     room.off(RoomEvent.TrackUnmuted, syncMicrophone);
     room.off(RoomEvent.LocalTrackPublished, syncMicrophone);
     room.off(RoomEvent.LocalTrackUnpublished, syncMicrophone);
-    document.removeEventListener('visibilitychange', resumePlayback);
-    document.removeEventListener('pointerdown', resumePlayback);
+    document.removeEventListener('visibilitychange', handleVisibility);
+    document.removeEventListener('pointerdown', recoverPlayback);
     window.removeEventListener('pageshow', resumePlayback);
     deactivate();
   };
