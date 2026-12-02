@@ -1,3 +1,4 @@
+import { recordingOutput } from '@/lib/recordingOutput';
 import { randomString } from '@/lib/client-utils';
 import { getLiveKitURL } from '@/lib/getLiveKitURL';
 import { ConnectionDetails } from '@/lib/types';
@@ -6,6 +7,9 @@ import {
   AccessTokenOptions,
   RoomAgentDispatch,
   RoomConfiguration,
+  RoomCompositeEgressRequest,
+  RoomEgress,
+  RoomServiceClient,
   VideoGrant,
 } from 'livekit-server-sdk';
 import { NextRequest, NextResponse } from 'next/server';
@@ -44,13 +48,44 @@ export async function GET(request: NextRequest) {
     if (!randomParticipantPostfix) {
       randomParticipantPostfix = randomString(4);
     }
+    const identity = `${participantName}__${randomParticipantPostfix}`;
+    const agents = [
+      new RoomAgentDispatch({
+        agentName: DOCO_AGENT_NAME,
+        metadata: JSON.stringify({ requestedBy: identity, source: 'room-token' }),
+      }),
+    ];
+    let recordingWarning: string | undefined;
+    if (process.env.S3_BUCKET && request.nextUrl.searchParams.get('e2ee') !== 'true') {
+      const rooms = new RoomServiceClient(livekitServerUrl, API_KEY, API_SECRET);
+      try {
+        // Auto egress belongs to the room lifecycle. A later join must respect a manual stop.
+        if ((await rooms.listRooms([roomName])).length === 0) {
+          await rooms.createRoom({
+            name: roomName,
+            agents,
+            egress: new RoomEgress({
+              room: new RoomCompositeEgressRequest({
+                roomName,
+                layout: 'speaker',
+                fileOutputs: [recordingOutput(roomName)],
+              }),
+            }),
+          });
+        }
+      } catch (error) {
+        console.error('Automatic recording setup failed', {
+          roomName,
+          code: (error as { code?: string } | null)?.code,
+        });
+        recordingWarning =
+          'No se pudo preparar la grabación automática. Comprueba el indicador de grabación en la sala.';
+      }
+    }
     const participantToken = await createParticipantToken(
-      {
-        identity: `${participantName}__${randomParticipantPostfix}`,
-        name: participantName,
-        metadata,
-      },
+      { identity, name: participantName, metadata },
       roomName,
+      agents,
     );
 
     // Return connection details
@@ -58,6 +93,7 @@ export async function GET(request: NextRequest) {
       serverUrl: livekitServerUrl,
       roomName: roomName,
       participantToken: participantToken,
+      recordingWarning,
       participantName: participantName,
     };
     return new NextResponse(JSON.stringify(data), {
@@ -73,7 +109,11 @@ export async function GET(request: NextRequest) {
   }
 }
 
-function createParticipantToken(userInfo: AccessTokenOptions, roomName: string) {
+function createParticipantToken(
+  userInfo: AccessTokenOptions,
+  roomName: string,
+  agents: RoomAgentDispatch[],
+) {
   const at = new AccessToken(API_KEY, API_SECRET, userInfo);
   at.ttl = '5m';
   const grant: VideoGrant = {
@@ -84,14 +124,7 @@ function createParticipantToken(userInfo: AccessTokenOptions, roomName: string) 
     canSubscribe: true,
   };
   at.addGrant(grant);
-  at.roomConfig = new RoomConfiguration({
-    agents: [
-      new RoomAgentDispatch({
-        agentName: DOCO_AGENT_NAME,
-        metadata: JSON.stringify({ requestedBy: userInfo.identity, source: 'room-token' }),
-      }),
-    ],
-  });
+  at.roomConfig = new RoomConfiguration({ agents });
   return at.toJwt();
 }
 

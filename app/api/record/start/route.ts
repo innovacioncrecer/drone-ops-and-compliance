@@ -1,4 +1,5 @@
-import { EgressClient, EncodedFileOutput, S3Upload } from 'livekit-server-sdk';
+import { EgressClient } from 'livekit-server-sdk';
+import { recordingOutput } from '@/lib/recordingOutput';
 import { NextRequest, NextResponse } from 'next/server';
 
 export async function GET(req: NextRequest) {
@@ -16,17 +17,7 @@ export async function GET(req: NextRequest) {
       return new NextResponse('Missing roomName parameter', { status: 403 });
     }
 
-    const {
-      LIVEKIT_API_KEY,
-      LIVEKIT_API_SECRET,
-      LIVEKIT_URL,
-      S3_KEY_ID,
-      S3_KEY_SECRET,
-      S3_BUCKET,
-      S3_ENDPOINT,
-      S3_RECORDINGS_PREFIX,
-      S3_REGION,
-    } = process.env;
+    const { LIVEKIT_API_KEY, LIVEKIT_API_SECRET, LIVEKIT_URL } = process.env;
 
     const hostURL = new URL(LIVEKIT_URL!);
     hostURL.protocol = 'https:';
@@ -38,27 +29,10 @@ export async function GET(req: NextRequest) {
       return new NextResponse('Meeting is already being recorded', { status: 409 });
     }
 
-    const recordingsPrefix = normalizarPrefix(S3_RECORDINGS_PREFIX ?? 'Doco');
-    const filename = `${new Date(Date.now()).toISOString()}-${roomName}.mp4`;
-
-    const fileOutput = new EncodedFileOutput({
-      filepath: `${recordingsPrefix}${filename}`,
-      output: {
-        case: 's3',
-        value: new S3Upload({
-          endpoint: S3_ENDPOINT,
-          accessKey: S3_KEY_ID,
-          secret: S3_KEY_SECRET,
-          region: S3_REGION,
-          bucket: S3_BUCKET,
-        }),
-      },
-    });
-
     await egressClient.startRoomCompositeEgress(
       roomName,
       {
-        file: fileOutput,
+        file: recordingOutput(roomName),
       },
       {
         layout: 'speaker',
@@ -71,9 +45,4 @@ export async function GET(req: NextRequest) {
       return new NextResponse(error.message, { status: 500 });
     }
   }
-}
-
-function normalizarPrefix(prefix: string): string {
-  const normalized = prefix.trim().replace(/^\/+|\/+$/g, '');
-  return normalized ? `${normalized}/` : '';
 }
