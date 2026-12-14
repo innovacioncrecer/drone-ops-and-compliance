@@ -1,21 +1,17 @@
+import { MAIN_ROOM_NAME } from '@/lib/mainRoom';
 import * as React from 'react';
 import { PageClientImpl } from './PageClientImpl';
 import { isVideoCodec } from '@/lib/types';
 
 export default async function Page({
-  params,
   searchParams,
 }: {
-  params: Promise<{ roomName: string }>;
   searchParams: Promise<{
-    // FIXME: We should not allow values for regions if in playground mode.
-    region?: string;
     hq?: string;
     codec?: string;
     singlePC?: string;
   }>;
 }) {
-  const _params = await params;
   const _searchParams = await searchParams;
   const codec =
     typeof _searchParams.codec === 'string' && isVideoCodec(_searchParams.codec)
@@ -26,8 +22,7 @@ export default async function Page({
 
   return (
     <PageClientImpl
-      roomName={_params.roomName}
-      region={_searchParams.region}
+      roomName={MAIN_ROOM_NAME}
       hq={hq}
       codec={codec}
       singlePeerConnection={singlePC}

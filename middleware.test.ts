@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { AUTH_COOKIE_NAME, createSessionCookie } from './lib/auth';
+import { MAIN_ROOM_PATH } from './lib/mainRoom';
 import { middleware } from './middleware';
 
 vi.mock('@/lib/auth', async () => import('./lib/auth'));
@@ -33,7 +34,13 @@ describe('persistent session navigation', () => {
 
   it('skips the login form and preserves an authorized room destination', async () => {
     const response = await request('/login?next=%2Frooms%2Fmision%3Fhq%3Dtrue', 'operator');
-    expect(response.headers.get('location')).toBe('https://meet.example.com/rooms/mision?hq=true');
+    expect(response.headers.get('location')).toBe(`https://meet.example.com${MAIN_ROOM_PATH}?hq=true`);
+  });
+
+  it.each(['admin', 'operator'] as const)('routes old room links to the same room for %s', async role => {
+    const response = await request('/rooms/another-room?hq=true', role);
+    expect(response.headers.get('location')).toBe(`https://meet.example.com${MAIN_ROOM_PATH}?hq=true`);
+    expect((await request(MAIN_ROOM_PATH, role)).headers.get('location')).toBeNull();
   });
 
   it.each(['https://outside.example.com', '//outside.example.com', '/\\outside.example.com/rooms/test', '/login', '/api/auth/logout', '/admin']) (

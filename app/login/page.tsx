@@ -1,5 +1,6 @@
 'use client';
 
+import { MAIN_ROOM_PATH } from '@/lib/mainRoom';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import React from 'react';
@@ -8,7 +9,6 @@ import styles from './Login.module.css';
 
 type AccessRole = 'admin' | 'operator';
 
-const SALA_PRINCIPAL = process.env.NEXT_PUBLIC_ROOM_NAME ?? 'droneops-sala-principal';
 
 const roleLabels: Record<AccessRole, string> = {
   admin: 'Administrador',
@@ -121,11 +121,11 @@ function LoginForm() {
 }
 
 function safeNextPath(value: string | null, role: AccessRole): string {
-  const fallback = role === 'admin' ? '/admin' : `/rooms/${SALA_PRINCIPAL}`;
+  const fallback = role === 'admin' ? '/admin' : MAIN_ROOM_PATH;
 
   if (!value || !value.startsWith('/') || value.startsWith('//')) return fallback;
   if (role !== 'admin' && (value.startsWith('/admin') || value.startsWith('/api/admin'))) {
-    return `/rooms/${SALA_PRINCIPAL}`;
+    return MAIN_ROOM_PATH;
   }
 
   return value;

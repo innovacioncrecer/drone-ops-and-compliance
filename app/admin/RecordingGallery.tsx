@@ -7,6 +7,7 @@ import styles from './RecordingGallery.module.css';
 
 export function RecordingGallery(props: {
   recordings: Recording[];
+  incomplete: boolean;
   loading: boolean;
   refresh: () => Promise<void>;
 }) {
@@ -17,7 +18,7 @@ export function RecordingGallery(props: {
   return (
     <>
       {props.loading ? <p role="status">Cargando grabaciones...</p> : groups.length === 0 ? (
-        <p className={styles.empty}>Sin grabaciones disponibles.</p>
+        <p className={styles.empty}>{props.incomplete ? 'Listado de grabaciones incompleto.' : 'Sin grabaciones disponibles.'}</p>
       ) : groups.map((group) => (
         <section className={styles.dayGroup} key={group.day} aria-label={group.day}>
           <header className={styles.dayHeading}>

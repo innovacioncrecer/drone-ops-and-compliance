@@ -15,23 +15,29 @@ type SpaceObject = {
 export async function GET(request: NextRequest) {
   try {
     const roomName = request.nextUrl.searchParams.get('roomName')?.trim();
-    const [egressRecordings, bucketRecordings] = await Promise.all([
-      listarGrabacionesLiveKit(roomName).catch((error) => {
-        console.error('[Admin] No se pudieron cargar grabaciones desde LiveKit:', error);
-        return [];
-      }),
+    const [jobs, files] = await Promise.allSettled([
+      listarGrabacionesLiveKit(roomName),
       listarGrabacionesDelBucket(roomName),
     ]);
+    const warnings: string[] = [];
+    if (jobs.status === 'rejected') warnings.push('No se pudo consultar el estado de las grabaciones en LiveKit.');
+    if (files.status === 'rejected') warnings.push('No se pudieron listar los archivos de Spaces. Revisa el bucket y sus permisos de lectura.');
+    if (warnings.length === 2) return new NextResponse(warnings.join(' '), { status: 502 });
     const recordingsById = new Map<string, Recording>();
-
-    for (const recording of [...egressRecordings, ...bucketRecordings]) {
-      const key = recording.fileName?.split('/').pop() ?? recording.id;
-      if (!recordingsById.has(key)) recordingsById.set(key, recording);
+    for (const recording of jobs.status === 'fulfilled' ? jobs.value : []) {
+      recordingsById.set(recording.id, recording);
+    }
+    const jobsByFile = new Map(Array.from(recordingsById.values(), item => [item.fileName?.replace(/^\/+/, ''), item]));
+    for (const file of files.status === 'fulfilled' ? files.value : []) {
+      const job = file.location ? jobsByFile.get(file.location) : undefined;
+      if (job) job.publicUrl = file.publicUrl;
+      else recordingsById.set(file.id, file);
     }
 
     const recordingId = request.nextUrl.searchParams.get('recordingId');
     if (recordingId) {
       const recording = [...recordingsById.values()].find((item) => item.id === recordingId);
+      if (!recording && warnings.length) return new NextResponse(warnings.join(' '), { status: 503 });
       if (!recording) return new NextResponse('Grabación no encontrada.', { status: 404 });
       const durationValue = request.nextUrl.searchParams.get('duration');
       const duration = durationValue ? Number(durationValue) : undefined;
@@ -43,6 +49,7 @@ export async function GET(request: NextRequest) {
     }
 
     return NextResponse.json({
+      warnings,
       recordings: Array.from(recordingsById.values()).sort((a, b) => {
         const timeA = a.startedAt ? new Date(a.startedAt).getTime() : 0;
         const timeB = b.startedAt ? new Date(b.startedAt).getTime() : 0;
@@ -57,26 +64,10 @@ export async function GET(request: NextRequest) {
 
 async function listarGrabacionesLiveKit(roomName?: string): Promise<Recording[]> {
   const { LIVEKIT_API_KEY, LIVEKIT_API_SECRET, LIVEKIT_URL } = process.env;
-  if (!LIVEKIT_URL) return [];
-
-  const hostURL = new URL(LIVEKIT_URL);
-  hostURL.protocol = 'https:';
-
-  const egressClient = new EgressClient(hostURL.origin, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
-  const filters = roomName ? { roomName } : {};
-  const [allEgresses, activeEgresses] = await Promise.all([
-    egressClient.listEgress(filters),
-    egressClient.listEgress({ ...filters, active: true }),
-  ]);
-  const egressesById = new Map<string, Record<string, any>>();
-
-  for (const egress of [...allEgresses, ...activeEgresses]) {
-    const record = egress as Record<string, any>;
-    const id = textoOEmpty(record.egressId) || textoOEmpty(record.id) || crypto.randomUUID();
-    egressesById.set(id, record);
-  }
-
-  return Array.from(egressesById.entries()).map(([id, egress]) => normalizarGrabacion(id, egress));
+  if (!LIVEKIT_URL) throw new Error('LiveKit sin configurar');
+  const egressClient = new EgressClient(LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
+  const jobs = await egressClient.listEgress(roomName ? { roomName } : {});
+  return jobs.map(job => normalizarGrabacion(job.egressId, job));
 }
 
 function normalizarGrabacion(id: string, egress: Record<string, any>): Recording {
@@ -95,7 +86,7 @@ function normalizarGrabacion(id: string, egress: Record<string, any>): Recording
     buscarPrimerValor(egress, ['location']) ||
     null;
   const storageKey = normalizarStorageKey(location ?? fileName);
-  const publicUrl = crearUrlGrabacion(storageKey);
+  const publicUrl = estadoGrabacion(egress.status) === 'completado' ? crearUrlGrabacion(storageKey) : null;
 
   return {
     id,
@@ -110,7 +101,7 @@ function normalizarGrabacion(id: string, egress: Record<string, any>): Recording
 }
 
 async function listarGrabacionesDelBucket(roomName?: string): Promise<Recording[]> {
-  if (!tieneConfiguracionS3()) return [];
+  if (!tieneConfiguracionS3()) throw new Error('Spaces sin configurar');
 
   const prefix = normalizarPrefix(process.env.S3_RECORDINGS_PREFIX ?? 'Doco');
   const objects = await listarObjetosSpace(prefix);

@@ -32,13 +32,10 @@ import { useLowCPUOptimizer } from '@/lib/usePerfomanceOptimiser';
 import toast from 'react-hot-toast';
 import { attachCallAudioSession } from '@/lib/callAudioSession';
 
-const CONN_DETAILS_ENDPOINT =
-  process.env.NEXT_PUBLIC_CONN_DETAILS_ENDPOINT ?? '/api/connection-details';
 const SHOW_SETTINGS_MENU = process.env.NEXT_PUBLIC_SHOW_SETTINGS_MENU == 'true';
 
 export function PageClientImpl(props: {
   roomName: string;
-  region?: string;
   hq: boolean;
   codec: VideoCodec;
   singlePeerConnection: boolean;
@@ -60,13 +57,10 @@ export function PageClientImpl(props: {
 
   const handlePreJoinSubmit = React.useCallback(async (values: LocalUserChoices) => {
     setPreJoinChoices(values);
-    const url = new URL(CONN_DETAILS_ENDPOINT, window.location.origin);
+    const url = new URL('/api/connection-details', window.location.origin);
     url.searchParams.append('roomName', props.roomName);
     url.searchParams.append('participantName', values.username);
     if (window.location.hash.length > 1) url.searchParams.set('e2ee', 'true');
-    if (props.region) {
-      url.searchParams.append('region', props.region);
-    }
     const connectionDetailsResp = await fetch(url.toString());
     const connectionDetailsData = await connectionDetailsResp.json();
     if (connectionDetailsData.recordingWarning) toast.error(connectionDetailsData.recordingWarning);

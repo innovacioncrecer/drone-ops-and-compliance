@@ -1,3 +1,4 @@
+import { MAIN_ROOM_PATH } from './lib/mainRoom';
 import {
   AUTH_COOKIE_NAME,
   canAccessPath,
@@ -14,7 +15,6 @@ const PROTECTED_PREFIXES = [
   '/api/connection-details',
   '/api/record',
 ];
-const SALA_PRINCIPAL = process.env.NEXT_PUBLIC_ROOM_NAME ?? 'droneops-sala-principal';
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -35,7 +35,7 @@ export async function middleware(request: NextRequest) {
   if (isEntryPage) {
     if (!session) return NextResponse.next();
 
-    const fallback = session.role === 'admin' ? '/admin' : `/rooms/${SALA_PRINCIPAL}`;
+    const fallback = session.role === 'admin' ? '/admin' : MAIN_ROOM_PATH;
     const nextPath = request.nextUrl.searchParams.get('next');
     let destination = new URL(fallback, request.url);
     if (pathname === '/login' && nextPath?.startsWith('/') && !nextPath.startsWith('//')) {
@@ -49,6 +49,7 @@ export async function middleware(request: NextRequest) {
         isAppPage &&
         canAccessPath(session.role, candidate.pathname)
       ) {
+        if (candidate.pathname.startsWith('/rooms/')) candidate.pathname = MAIN_ROOM_PATH;
         destination = candidate;
       }
     }
@@ -71,7 +72,13 @@ export async function middleware(request: NextRequest) {
       return new NextResponse('No autorizado', { status: 403 });
     }
 
-    return NextResponse.redirect(new URL(`/rooms/${SALA_PRINCIPAL}`, request.url));
+    return NextResponse.redirect(new URL(MAIN_ROOM_PATH, request.url));
+  }
+
+  if ((pathname === '/rooms' || pathname.startsWith('/rooms/')) && pathname !== MAIN_ROOM_PATH) {
+    const destination = request.nextUrl.clone();
+    destination.pathname = MAIN_ROOM_PATH;
+    return NextResponse.redirect(destination);
   }
 
   return NextResponse.next();

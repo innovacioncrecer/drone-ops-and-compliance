@@ -1,3 +1,4 @@
+import { MAIN_ROOM_NAME } from '@/lib/mainRoom';
 import { AgentDispatchClient } from 'livekit-server-sdk';
 import { NextRequest, NextResponse } from 'next/server';
 
@@ -25,8 +26,8 @@ export async function POST(request: NextRequest) {
     const participantName =
       typeof body.participantName === 'string' ? body.participantName.trim() : undefined;
 
-    if (!roomName) {
-      return new NextResponse('Missing required body field: roomName', { status: 400 });
+    if (roomName !== MAIN_ROOM_NAME) {
+      return new NextResponse('Solo se permite la sala principal', { status: 400 });
     }
 
     const dispatchClient = new AgentDispatchClient(LIVEKIT_URL, API_KEY, API_SECRET);

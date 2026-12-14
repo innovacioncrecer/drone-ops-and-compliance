@@ -40,6 +40,8 @@ export default function AdminPage() {
   const [roomFilter, setRoomFilter] = React.useState('');
   const [loadingUsers, setLoadingUsers] = React.useState(true);
   const [loadingRecordings, setLoadingRecordings] = React.useState(true);
+  const [recordingNotice, setRecordingNotice] = React.useState('');
+  const recordingRequest = React.useRef<AbortController | null>(null);
   const [savingUser, setSavingUser] = React.useState(false);
 
   const loadUsers = React.useCallback(async () => {
@@ -57,28 +59,43 @@ export default function AdminPage() {
   }, []);
 
   const loadRecordings = React.useCallback(async () => {
-    setLoadingRecordings(true);
+    recordingRequest.current?.abort();
+    const controller = new AbortController();
+    recordingRequest.current = controller;
     try {
       const url = new URL('/api/admin/recordings', window.location.origin);
       if (roomFilter.trim()) {
         url.searchParams.set('roomName', roomFilter.trim());
       }
 
-      const response = await fetch(url.toString(), { cache: 'no-store' });
+      const response = await fetch(url.toString(), { cache: 'no-store', signal: controller.signal });
       if (!response.ok) throw new Error(await response.text());
-      const data = (await response.json()) as { recordings: Recording[] };
+      const data = (await response.json()) as { recordings: Recording[]; warnings?: string[] };
+      if (controller.signal.aborted) return;
       setRecordings(data.recordings);
+      setRecordingNotice(data.warnings?.join(' ') ?? '');
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'No se pudieron cargar grabaciones.');
+      if (!controller.signal.aborted) setRecordingNotice(error instanceof Error ? error.message : 'No se pudieron cargar grabaciones.');
     } finally {
-      setLoadingRecordings(false);
+      if (!controller.signal.aborted) setLoadingRecordings(false);
     }
   }, [roomFilter]);
 
   React.useEffect(() => {
-    loadUsers();
-    loadRecordings();
-  }, [loadUsers, loadRecordings]);
+    void loadUsers();
+  }, [loadUsers]);
+
+  React.useEffect(() => {
+    void loadRecordings();
+    const refreshVisible = () => {
+      if (document.visibilityState === 'visible' && !document.querySelector('dialog[open]')) void loadRecordings();
+    };
+    const timer = activeTab === 'recordings' ? window.setInterval(refreshVisible, 30000) : undefined;
+    return () => {
+      window.clearInterval(timer);
+      recordingRequest.current?.abort();
+    };
+  }, [activeTab, loadRecordings]);
 
   const saveUser = React.useCallback(
     async (event: React.FormEvent<HTMLFormElement>) => {
@@ -350,7 +367,8 @@ export default function AdminPage() {
               </button>
             </form>
           </div>
-          <RecordingGallery recordings={recordings} loading={loadingRecordings} refresh={loadRecordings} />
+          {recordingNotice && <p role="status">{recordingNotice}</p>}
+          <RecordingGallery incomplete={Boolean(recordingNotice)} recordings={recordings} loading={loadingRecordings} refresh={loadRecordings} />
         </section>
       )}
     </main>

@@ -1,12 +1,12 @@
 'use client';
 
+import { MAIN_ROOM_PATH } from '@/lib/mainRoom';
 import { useRouter } from 'next/navigation';
 import React from 'react';
 import styles from '../styles/Home.module.css';
 
 type AccessRole = 'admin' | 'operator';
 
-const SALA_PRINCIPAL = process.env.NEXT_PUBLIC_ROOM_NAME ?? 'droneops-sala-principal';
 
 const roleCopy: Record<
   AccessRole,
@@ -36,7 +36,7 @@ export default function Page() {
   const [selectedRole, setSelectedRole] = React.useState<AccessRole>('operator');
 
   const routeForRole = React.useCallback(
-    (role: AccessRole) => (role === 'admin' ? '/admin' : `/rooms/${SALA_PRINCIPAL}`),
+    (role: AccessRole) => (role === 'admin' ? '/admin' : MAIN_ROOM_PATH),
     [],
   );
 

@@ -1,6 +1,6 @@
 import { recordingOutput } from '@/lib/recordingOutput';
 import { randomString } from '@/lib/client-utils';
-import { getLiveKitURL } from '@/lib/getLiveKitURL';
+import { MAIN_ROOM_NAME } from '@/lib/mainRoom';
 import { ConnectionDetails } from '@/lib/types';
 import {
   AccessToken,
@@ -24,22 +24,14 @@ const COOKIE_KEY = 'random-participant-postfix';
 export async function GET(request: NextRequest) {
   try {
     // Parse query parameters
-    const roomName = request.nextUrl.searchParams.get('roomName');
+    const roomName = MAIN_ROOM_NAME;
     const participantName = request.nextUrl.searchParams.get('participantName');
     const metadata = request.nextUrl.searchParams.get('metadata') ?? '';
-    const region = request.nextUrl.searchParams.get('region');
     if (!LIVEKIT_URL) {
       throw new Error('LIVEKIT_URL is not defined');
     }
-    const livekitServerUrl = region ? getLiveKitURL(LIVEKIT_URL, region) : LIVEKIT_URL;
+    const livekitServerUrl = LIVEKIT_URL;
     let randomParticipantPostfix = request.cookies.get(COOKIE_KEY)?.value;
-    if (livekitServerUrl === undefined) {
-      throw new Error('Invalid region');
-    }
-
-    if (typeof roomName !== 'string') {
-      return new NextResponse('Missing required query parameter: roomName', { status: 400 });
-    }
     if (participantName === null) {
       return new NextResponse('Missing required query parameter: participantName', { status: 400 });
     }
