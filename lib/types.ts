@@ -25,5 +25,6 @@ export type ConnectionDetails = {
   roomName: string;
   participantName: string;
   participantToken: string;
+  autoRecord?: boolean;
   recordingWarning?: string;
 };

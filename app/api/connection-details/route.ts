@@ -1,4 +1,3 @@
-import { recordingOutput } from '@/lib/recordingOutput';
 import { randomString } from '@/lib/client-utils';
 import { MAIN_ROOM_NAME } from '@/lib/mainRoom';
 import { ConnectionDetails } from '@/lib/types';
@@ -7,9 +6,6 @@ import {
   AccessTokenOptions,
   RoomAgentDispatch,
   RoomConfiguration,
-  RoomCompositeEgressRequest,
-  RoomEgress,
-  RoomServiceClient,
   VideoGrant,
 } from 'livekit-server-sdk';
 import { NextRequest, NextResponse } from 'next/server';
@@ -47,33 +43,6 @@ export async function GET(request: NextRequest) {
         metadata: JSON.stringify({ requestedBy: identity, source: 'room-token' }),
       }),
     ];
-    let recordingWarning: string | undefined;
-    if (process.env.S3_BUCKET && request.nextUrl.searchParams.get('e2ee') !== 'true') {
-      const rooms = new RoomServiceClient(livekitServerUrl, API_KEY, API_SECRET);
-      try {
-        // Auto egress belongs to the room lifecycle. A later join must respect a manual stop.
-        if ((await rooms.listRooms([roomName])).length === 0) {
-          await rooms.createRoom({
-            name: roomName,
-            agents,
-            egress: new RoomEgress({
-              room: new RoomCompositeEgressRequest({
-                roomName,
-                layout: 'speaker',
-                fileOutputs: [recordingOutput(roomName)],
-              }),
-            }),
-          });
-        }
-      } catch (error) {
-        console.error('Automatic recording setup failed', {
-          roomName,
-          code: (error as { code?: string } | null)?.code,
-        });
-        recordingWarning =
-          'No se pudo preparar la grabación automática. Comprueba el indicador de grabación en la sala.';
-      }
-    }
     const participantToken = await createParticipantToken(
       { identity, name: participantName, metadata },
       roomName,
@@ -85,7 +54,8 @@ export async function GET(request: NextRequest) {
       serverUrl: livekitServerUrl,
       roomName: roomName,
       participantToken: participantToken,
-      recordingWarning,
+      autoRecord:
+        Boolean(process.env.S3_BUCKET) && request.nextUrl.searchParams.get('e2ee') !== 'true',
       participantName: participantName,
     };
     return new NextResponse(JSON.stringify(data), {

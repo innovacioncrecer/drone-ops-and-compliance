@@ -1,8 +1,37 @@
-import { useIsRecording } from '@livekit/components-react';
+import { useIsRecording, useRoomContext } from '@livekit/components-react';
+import { ConnectionState, RoomEvent } from 'livekit-client';
 import * as React from 'react';
 import toast from 'react-hot-toast';
 
-export function RecordingIndicator() {
+export function RecordingIndicator({ autoRecord }: { autoRecord: boolean }) {
+  const room = useRoomContext();
+  React.useEffect(() => {
+    if (!autoRecord) return;
+    const controller = new AbortController();
+    const ensureRecording = async () => {
+      try {
+        const sid = await room.getSid();
+        if (controller.signal.aborted || room.state !== ConnectionState.Connected) return;
+        const response = await fetch('/api/record/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sid }),
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error('No se pudo iniciar la grabación automática.');
+      } catch {
+        if (!controller.signal.aborted) toast.error('No se pudo iniciar la grabación automática.');
+      }
+    };
+    room.on(RoomEvent.Connected, ensureRecording);
+    room.on(RoomEvent.Reconnected, ensureRecording);
+    if (room.state === ConnectionState.Connected) void ensureRecording();
+    return () => {
+      controller.abort();
+      room.off(RoomEvent.Connected, ensureRecording);
+      room.off(RoomEvent.Reconnected, ensureRecording);
+    };
+  }, [autoRecord, room]);
   const isRecording = useIsRecording();
   const [wasRecording, setWasRecording] = React.useState(false);
 

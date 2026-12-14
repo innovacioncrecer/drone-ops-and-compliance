@@ -234,7 +234,7 @@ function VideoConferenceComponent(props: {
         />
         <DocoDispatchButton room={room} participantName={props.connectionDetails.participantName} />
         <DebugMode />
-        <RecordingIndicator />
+        <RecordingIndicator autoRecord={props.connectionDetails.autoRecord === true && !e2eeEnabled} />
       </RoomContext.Provider>
     </div>
   );
