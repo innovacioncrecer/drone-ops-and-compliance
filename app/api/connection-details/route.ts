@@ -5,6 +5,8 @@ import {
   AccessToken,
   AccessTokenOptions,
   RoomAgentDispatch,
+  RoomServiceClient,
+  ParticipantInfo_State,
   RoomConfiguration,
   VideoGrant,
 } from 'livekit-server-sdk';
@@ -96,4 +98,32 @@ function getCookieExpirationTime(): string {
   var expireTime = time + 60 * 120 * 1000;
   now.setTime(expireTime);
   return now.toUTCString();
+}
+
+// Compare only session IDs. The client never receives the server's participant list.
+export async function POST(request: NextRequest) {
+  const body = await request.json().catch(() => null);
+  if (
+    !Array.isArray(body?.sids) ||
+    !body.sids.length ||
+    !body.sids.every((sid: unknown) => typeof sid === 'string' && sid.length > 0)
+  ) {
+    return new NextResponse(null, { status: 400 });
+  }
+  if (!LIVEKIT_URL) return new NextResponse(null, { status: 503 });
+  const rooms = new RoomServiceClient(LIVEKIT_URL, API_KEY, API_SECRET);
+  try {
+    const participants = await rooms.listParticipants(MAIN_ROOM_NAME);
+    const visible = participants.filter(
+      (p) => !p.permission?.hidden && p.state !== ParticipantInfo_State.DISCONNECTED,
+    );
+    const local = new Set(body.sids);
+    const matches = visible.length === local.size && visible.every((p) => local.has(p.sid));
+    return NextResponse.json({ matches }, { headers: { 'Cache-Control': 'no-store' } });
+  } catch (error) {
+    if ((error as { code?: string })?.code === 'not_found') {
+      return NextResponse.json({ matches: false });
+    }
+    return new NextResponse(null, { status: 503 });
+  }
 }

@@ -29,6 +29,87 @@ export function attachRoomRecovery(
   let video = false;
   let frozen = false;
   let pending = false;
+  let checking = false;
+  let replacing = false;
+  let mismatch = '';
+  let checkTimer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleCheck = (delay: number) => {
+    clearTimeout(checkTimer);
+    if (!controller.signal.aborted && !document.hidden && !pending && !replacing) {
+      checkTimer = setTimeout(checkPresence, delay);
+    }
+  };
+  // A suspended signaling socket can still report Connected on wake.
+  const checkPresence = async () => {
+    if (
+      controller.signal.aborted ||
+      checking ||
+      document.hidden ||
+      !navigator.onLine ||
+      pending ||
+      replacing ||
+      room.state !== ConnectionState.Connected ||
+      !room.localParticipant.sid
+    )
+      return;
+    checking = true;
+    const snapshot = () =>
+      [
+        room.localParticipant.sid,
+        ...Array.from(room.remoteParticipants.values(), (p) => p.sid),
+      ].sort();
+    const sids = snapshot();
+    const key = sids.join(',');
+    const probe = new AbortController();
+    const abort = () => probe.abort();
+    controller.signal.addEventListener('abort', abort);
+    const timeout = setTimeout(abort, 8000);
+    try {
+      const response = await fetch('/api/connection-details', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sids }),
+        signal: probe.signal,
+        cache: 'no-store',
+      });
+      if (!response.ok) {
+        mismatch = '';
+        return;
+      }
+      const result = await response.json();
+      if (
+        probe.signal.aborted ||
+        !navigator.onLine ||
+        document.hidden ||
+        pending ||
+        room.state !== ConnectionState.Connected ||
+        snapshot().join(',') !== key
+      )
+        return;
+      if (result.matches !== false) {
+        mismatch = '';
+        return;
+      }
+      if (mismatch !== key) {
+        mismatch = key;
+        return;
+      }
+      remember();
+      replacing = true;
+      try {
+        await room.disconnect();
+      } finally {
+        replacing = false;
+      }
+    } catch {
+      mismatch = '';
+    } finally {
+      clearTimeout(timeout);
+      controller.signal.removeEventListener('abort', abort);
+      checking = false;
+      scheduleCheck(mismatch ? 2500 : 30000);
+    }
+  };
   let joining = false;
   let attempts = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -47,6 +128,9 @@ export function attachRoomRecovery(
     if (previous && previous !== participant.sid) callbacks.refresh();
   };
   const onConnected = () => {
+    frozen = false;
+    mismatch = '';
+    scheduleCheck(30000);
     sessions.clear();
     room.remoteParticipants.forEach(onParticipant);
     connected = true;
@@ -73,7 +157,7 @@ export function attachRoomRecovery(
   };
   const onDisconnect = (reason = DisconnectReason.UNKNOWN_REASON) => {
     // The SDK calls disconnect() itself on browser freeze.
-    const suspended = frozen && reason === DisconnectReason.CLIENT_INITIATED;
+    const suspended = (frozen || replacing) && reason === DisconnectReason.CLIENT_INITIATED;
     if (!connected || (!suspended && !recoverable.has(reason))) {
       pending = false;
       controller.abort();
@@ -87,9 +171,14 @@ export function attachRoomRecovery(
     frozen = true;
   };
   const resume = () => {
-    if (document.hidden) return;
-    frozen = false;
-    void retry();
+    if (document.hidden) {
+      mismatch = '';
+      clearTimeout(checkTimer);
+      return;
+    }
+    if (pending) void retry();
+    else if (room.state === ConnectionState.Connected) scheduleCheck(1000);
+    if (room.state === ConnectionState.Connected) frozen = false;
   };
   const onReconnected = () => {
     onConnected();
@@ -104,6 +193,7 @@ export function attachRoomRecovery(
   room.on(RoomEvent.TrackMuted, remember);
   room.on(RoomEvent.TrackUnmuted, remember);
   window.addEventListener('freeze', freeze, true);
+  window.addEventListener('focus', resume);
   window.addEventListener('online', resume);
   window.addEventListener('pageshow', resume);
   document.addEventListener('visibilitychange', resume);
@@ -119,6 +209,8 @@ export function attachRoomRecovery(
     room.off(RoomEvent.TrackMuted, remember);
     room.off(RoomEvent.TrackUnmuted, remember);
     window.removeEventListener('freeze', freeze, true);
+    clearTimeout(checkTimer);
+    window.removeEventListener('focus', resume);
     window.removeEventListener('online', resume);
     window.removeEventListener('pageshow', resume);
     document.removeEventListener('visibilitychange', resume);

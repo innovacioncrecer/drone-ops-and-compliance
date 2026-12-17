@@ -6,7 +6,6 @@ import { Toaster } from 'react-hot-toast';
 import { PwaInstall } from '@/lib/PwaInstall';
 
 export const metadata: Metadata = {
-  manifest: '/manifest.webmanifest',
   applicationName: 'DroneOps',
   appleWebApp: { capable: true, title: 'DroneOps', statusBarStyle: 'default' },
   title: {
@@ -55,6 +54,23 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="es">
+      <head>
+        <link rel="manifest" href="/manifest.webmanifest" />
+        {/* Chrome can offer installation before React hydrates. */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `
+          window.addEventListener('beforeinstallprompt', function (event) {
+            event.preventDefault();
+            window.droneOpsInstallPrompt = event;
+          });
+          window.addEventListener('appinstalled', function () {
+            delete window.droneOpsInstallPrompt;
+          });
+        `,
+          }}
+        />
+      </head>
       <body data-lk-theme="default">
         <Toaster />
         <PwaInstall />

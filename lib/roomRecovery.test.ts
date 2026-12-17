@@ -10,7 +10,10 @@ function setup() {
   vi.stubGlobal('navigator', { onLine: true });
   const room = Object.assign(new EventEmitter(), {
     state: ConnectionState.Connected,
-    localParticipant: { isMicrophoneEnabled: true, isCameraEnabled: false },
+    localParticipant: { sid: 'local', isMicrophoneEnabled: true, isCameraEnabled: false },
+    disconnect: vi.fn(async () => {
+      room.emit(RoomEvent.Disconnected, DisconnectReason.CLIENT_INITIATED);
+    }),
     remoteParticipants: new Map([['peer', { identity: 'peer', sid: 'old' }]]),
   });
   const callbacks = {
@@ -22,7 +25,10 @@ function setup() {
   return { room, callbacks, page, detach };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 it('waits for unlock and restores the latest media choices once', () => {
   const { room, callbacks, page, detach } = setup();
@@ -74,5 +80,61 @@ it('refreshes the view on remote participant replacement and local reconnect', (
   room.emit(RoomEvent.Reconnected);
   expect(callbacks.refresh).toHaveBeenCalledTimes(2);
   expect(callbacks.rejoin).not.toHaveBeenCalled();
+  detach();
+});
+
+it('checks a stale connected room on wake without a gesture and confirms before rejoining', async () => {
+  vi.useFakeTimers();
+  const { page, room, callbacks, detach } = setup();
+  const fetch = vi.fn(async () => Response.json({ matches: false }));
+  vi.stubGlobal('fetch', fetch);
+  page.hidden = false;
+  page.dispatchEvent(new Event('visibilitychange'));
+  window.dispatchEvent(new Event('focus'));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(room.disconnect).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(room.disconnect).toHaveBeenCalledOnce();
+  expect(callbacks.rejoin).toHaveBeenCalledExactlyOnceWith(true, false, expect.any(AbortSignal));
+  expect(callbacks.leave).not.toHaveBeenCalled();
+  detach();
+});
+
+it('leaves a healthy call intact on a transient mismatch, network error or delayed response', async () => {
+  vi.useFakeTimers();
+  const { page, room, detach } = setup();
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ matches: false }))
+    .mockResolvedValueOnce(Response.json({ matches: true }))
+    .mockRejectedValueOnce(new Error('offline'));
+  vi.stubGlobal('fetch', fetch);
+  page.hidden = false;
+  window.dispatchEvent(new Event('pageshow'));
+  await vi.advanceTimersByTimeAsync(33500);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(room.disconnect).not.toHaveBeenCalled();
+  detach();
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it('ignores a second mismatch if the participant list changed during the request', async () => {
+  vi.useFakeTimers();
+  const { page, room, detach } = setup();
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ matches: false }))
+    .mockImplementationOnce(async () => {
+      room.remoteParticipants.clear();
+      return Response.json({ matches: false });
+    });
+  vi.stubGlobal('fetch', fetch);
+  page.hidden = false;
+  page.dispatchEvent(new Event('visibilitychange'));
+  await vi.advanceTimersByTimeAsync(3500);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(room.disconnect).not.toHaveBeenCalled();
   detach();
 });
