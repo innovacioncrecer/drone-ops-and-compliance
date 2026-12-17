@@ -30,6 +30,8 @@ import { useRouter } from 'next/navigation';
 import { useSetupE2EE } from '@/lib/useSetupE2EE';
 import { useLowCPUOptimizer } from '@/lib/usePerfomanceOptimiser';
 import toast from 'react-hot-toast';
+import { isMicrophonePermissionError, MicrophonePermissionDialog } from '@/lib/MicrophonePermissionDialog';
+import { attachRoomRecovery } from '@/lib/roomRecovery';
 import { attachCallAudioSession } from '@/lib/callAudioSession';
 
 const SHOW_SETTINGS_MENU = process.env.NEXT_PUBLIC_SHOW_SETTINGS_MENU == 'true';
@@ -55,17 +57,21 @@ export function PageClientImpl(props: {
     undefined,
   );
 
-  const handlePreJoinSubmit = React.useCallback(async (values: LocalUserChoices) => {
-    setPreJoinChoices(values);
+  const [generation, setGeneration] = React.useState(0);
+  const join = React.useCallback(async (values: LocalUserChoices, signal?: AbortSignal) => {
     const url = new URL('/api/connection-details', window.location.origin);
     url.searchParams.append('roomName', props.roomName);
     url.searchParams.append('participantName', values.username);
     if (window.location.hash.length > 1) url.searchParams.set('e2ee', 'true');
-    const connectionDetailsResp = await fetch(url.toString());
+    const connectionDetailsResp = await fetch(url.toString(), { signal, cache: 'no-store' });
+    if (!connectionDetailsResp.ok) throw new Error('No se pudo conectar a la sala.');
     const connectionDetailsData = await connectionDetailsResp.json();
+    if (signal?.aborted) return;
+    setPreJoinChoices(values);
+    setGeneration(current => current + 1);
     if (connectionDetailsData.recordingWarning) toast.error(connectionDetailsData.recordingWarning);
     setConnectionDetails(connectionDetailsData);
-  }, []);
+  }, [props.roomName]);
   const handlePreJoinError = React.useCallback((e: any) => console.error(e), []);
 
   return (
@@ -74,12 +80,14 @@ export function PageClientImpl(props: {
         <div style={{ display: 'grid', placeItems: 'center', height: '100%' }}>
           <PreJoin
             defaults={preJoinDefaults}
-            onSubmit={handlePreJoinSubmit}
+            onSubmit={values => join(values).catch(error => toast.error(error.message))}
             onError={handlePreJoinError}
           />
         </div>
       ) : (
         <VideoConferenceComponent
+          key={generation}
+          join={join}
           connectionDetails={connectionDetails}
           userChoices={preJoinChoices}
           options={{
@@ -94,6 +102,7 @@ export function PageClientImpl(props: {
 }
 
 function VideoConferenceComponent(props: {
+  join: (values: LocalUserChoices, signal?: AbortSignal) => Promise<void>;
   userChoices: LocalUserChoices;
   connectionDetails: ConnectionDetails;
   options: {
@@ -171,9 +180,17 @@ function VideoConferenceComponent(props: {
   }, []);
 
   React.useEffect(() => {
-    room.on(RoomEvent.Disconnected, handleOnLeave);
+    const detach = attachRoomRecovery(room, {
+      leave: handleOnLeave,
+      refresh: () => setViewGeneration(current => current + 1),
+      rejoin: (audioEnabled, videoEnabled, signal) =>
+        props.join({ ...props.userChoices, audioEnabled, videoEnabled }, signal),
+    });
     room.on(RoomEvent.EncryptionError, handleEncryptionError);
-    room.on(RoomEvent.MediaDevicesError, handleError);
+    const handleDeviceError = (error: Error, kind?: MediaDeviceKind) => {
+      if (!isMicrophonePermissionError(error, kind)) handleError(error);
+    };
+    room.on(RoomEvent.MediaDevicesError, handleDeviceError);
 
     if (e2eeSetupComplete) {
       room
@@ -192,17 +209,18 @@ function VideoConferenceComponent(props: {
       }
       if (props.userChoices.audioEnabled) {
         room.localParticipant.setMicrophoneEnabled(true).catch((error) => {
-          handleError(error);
+          handleDeviceError(error, 'audioinput');
         });
       }
     }
     return () => {
-      room.off(RoomEvent.Disconnected, handleOnLeave);
+      detach();
       room.off(RoomEvent.EncryptionError, handleEncryptionError);
-      room.off(RoomEvent.MediaDevicesError, handleError);
+      room.off(RoomEvent.MediaDevicesError, handleDeviceError);
     };
   }, [e2eeSetupComplete, room, props.connectionDetails, props.userChoices]);
 
+  const [viewGeneration, setViewGeneration] = React.useState(0);
   const lowPowerMode = useLowCPUOptimizer(room);
 
   const router = useRouter();
@@ -227,8 +245,10 @@ function VideoConferenceComponent(props: {
   return (
     <div className="lk-room-container">
       <RoomContext.Provider value={room}>
+        <MicrophonePermissionDialog room={room} />
         <KeyboardShortcuts />
         <VideoConference
+          key={viewGeneration}
           chatMessageFormatter={formatChatMessageLinks}
           SettingsComponent={SHOW_SETTINGS_MENU ? SettingsMenu : undefined}
         />
@@ -251,12 +271,14 @@ function DocoDispatchButton(props: { room: Room; participantName: string }) {
     props.room.on(RoomEvent.ParticipantConnected, updateDocoPresence);
     props.room.on(RoomEvent.ParticipantDisconnected, updateDocoPresence);
     props.room.on(RoomEvent.Connected, updateDocoPresence);
+    props.room.on(RoomEvent.Reconnected, updateDocoPresence);
     props.room.on(RoomEvent.Disconnected, updateDocoPresence);
 
     return () => {
       props.room.off(RoomEvent.ParticipantConnected, updateDocoPresence);
       props.room.off(RoomEvent.ParticipantDisconnected, updateDocoPresence);
       props.room.off(RoomEvent.Connected, updateDocoPresence);
+      props.room.off(RoomEvent.Reconnected, updateDocoPresence);
       props.room.off(RoomEvent.Disconnected, updateDocoPresence);
     };
   }, [props.room]);

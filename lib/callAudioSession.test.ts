@@ -48,11 +48,12 @@ function setup(supported = true) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('call audio session', () => {
-  it('activates communication audio only while connected and restores it on cleanup', () => {
+  it('prepares communication audio before capture and restores it on cleanup', () => {
     const { room, audioSession, mediaSession, actions, attach } = setup();
     room.state = ConnectionState.Connecting;
     const cleanup = attach();
-    expect(audioSession.type).toBe('auto');
+    expect(audioSession.type).toBe('play-and-record');
+    expect(mediaSession.playbackState).toBe('none');
     room.state = ConnectionState.Connected;
     room.emit(RoomEvent.Connected);
     expect(audioSession.type).toBe('play-and-record');
@@ -115,7 +116,7 @@ describe('call audio session', () => {
     room.emit(RoomEvent.Reconnected);
     expect(mic.resumeUpstream).not.toHaveBeenCalled();
     mic.mediaStreamTrack.muted = false;
-    room.emit(RoomEvent.Reconnected);
+    page.dispatchEvent(new Event('visibilitychange'));
     expect(mic.resumeUpstream).toHaveBeenCalledTimes(1);
     mic.isMuted = true;
     room.emit(RoomEvent.Reconnected);

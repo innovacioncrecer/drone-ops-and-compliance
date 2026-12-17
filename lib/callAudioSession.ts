@@ -28,6 +28,7 @@ export function attachCallAudioSession(room: Room) {
   let active = false;
   let disposed = false;
   let startingAudio = false;
+  let configuredAudioType = false;
 
   const attempt = (operation: () => void) => {
     try {
@@ -35,6 +36,15 @@ export function attachCallAudioSession(room: Room) {
     } catch (error) {
       console.debug('Call audio integration unavailable', error);
     }
+  };
+
+  // Room connection and microphone acquisition start concurrently in both call views.
+  const prepareCapture = () => {
+    if (!audioSession || configuredAudioType) return;
+    attempt(() => {
+      audioSession.type = 'play-and-record';
+      configuredAudioType = true;
+    });
   };
 
   const reportMicrophone = (enabled: boolean) => {
@@ -76,9 +86,7 @@ export function attachCallAudioSession(room: Room) {
   const activate = () => {
     if (disposed || active || room.state !== ConnectionState.Connected) return;
     active = true;
-    attempt(() => {
-      if (audioSession) audioSession.type = 'play-and-record';
-    });
+    prepareCapture();
     attempt(() => {
       if (mediaSession) {
         mediaSession.metadata = new MediaMetadata({ title: 'Llamada de DroneOps' });
@@ -99,6 +107,12 @@ export function attachCallAudioSession(room: Room) {
   };
 
   const deactivate = () => {
+    if (configuredAudioType) {
+      attempt(() => {
+        if (audioSession && previousAudioType !== undefined) audioSession.type = previousAudioType;
+      });
+      configuredAudioType = false;
+    }
     if (!active) return;
     active = false;
     for (const action of registeredActions.splice(0)) {
@@ -111,19 +125,14 @@ export function attachCallAudioSession(room: Room) {
         mediaSession.playbackState = previousPlaybackState;
       }
     });
-    attempt(() => {
-      if (audioSession && previousAudioType !== undefined) audioSession.type = previousAudioType;
-    });
   };
 
   const recoverPlayback = () => {
     if (!room.canPlaybackAudio) startPlayback();
   };
 
-  const resumePlayback = () => {
-    // A system interruption can pause media elements without updating LiveKit's playback flag.
+  const recoverMicrophone = () => {
     if (disposed || !active || room.state !== ConnectionState.Connected) return;
-    startPlayback();
     const mic = room.localParticipant.getTrackPublication(Track.Source.Microphone)?.audioTrack;
     if (mic?.isUpstreamPaused && !mic.isMuted) {
       const capture = mic.mediaStreamTrack;
@@ -134,9 +143,18 @@ export function attachCallAudioSession(room: Room) {
     syncMicrophone();
   };
 
+  const resumePlayback = () => {
+    // A system interruption can pause media elements without updating LiveKit's playback flag.
+    startPlayback();
+    recoverMicrophone();
+  };
+
   const handleVisibility = () => {
     if (document.visibilityState === 'visible') resumePlayback();
-    else recoverPlayback();
+    else {
+      recoverMicrophone();
+      recoverPlayback();
+    }
   };
 
   const handleAudioSessionChange = () => {
@@ -155,6 +173,7 @@ export function attachCallAudioSession(room: Room) {
   document.addEventListener('visibilitychange', handleVisibility);
   document.addEventListener('pointerdown', recoverPlayback);
   window.addEventListener('pageshow', resumePlayback);
+  prepareCapture();
   activate();
 
   return () => {

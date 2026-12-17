@@ -16,6 +16,7 @@ import { KeyboardShortcuts } from '@/lib/KeyboardShortcuts';
 import { SettingsMenu } from '@/lib/SettingsMenu';
 import { useSetupE2EE } from '@/lib/useSetupE2EE';
 import { useLowCPUOptimizer } from '@/lib/usePerfomanceOptimiser';
+import { MicrophonePermissionDialog } from '@/lib/MicrophonePermissionDialog';
 import { attachCallAudioSession } from '@/lib/callAudioSession';
 
 export function VideoConferenceClientImpl(props: {
@@ -24,7 +25,7 @@ export function VideoConferenceClientImpl(props: {
   codec: VideoCodec | undefined;
   singlePeerConnection: boolean | undefined;
 }) {
-  const keyProvider = new ExternalE2EEKeyProvider();
+  const keyProvider = useMemo(() => new ExternalE2EEKeyProvider(), []);
   const { worker, e2eePassphrase } = useSetupE2EE();
   const e2eeEnabled = !!(e2eePassphrase && worker);
 
@@ -76,7 +77,8 @@ export function VideoConferenceClientImpl(props: {
       room.connect(props.liveKitUrl, props.token, connectOptions).catch((error) => {
         console.error(error);
       });
-      room.localParticipant.enableCameraAndMicrophone().catch((error) => {
+      room.localParticipant.setCameraEnabled(true).catch(console.error);
+      room.localParticipant.setMicrophoneEnabled(true).catch((error) => {
         console.error(error);
       });
     }
@@ -87,6 +89,7 @@ export function VideoConferenceClientImpl(props: {
   return (
     <div className="lk-room-container">
       <RoomContext.Provider value={room}>
+        <MicrophonePermissionDialog room={room} />
         <KeyboardShortcuts />
         <VideoConference
           chatMessageFormatter={formatChatMessageLinks}
